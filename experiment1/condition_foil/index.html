@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <title> Psychology Experiment </title>
+    <link rel="icon" type="image/x-icon" href="favicon.png">
+    <link rel="stylesheet" href='css/jspsych.css' />
+    <link rel="stylesheet" href='css/jquery-ui-edit.css' />
+    <link rel="stylesheet" href='css/jquery-ui-slider-pips-edit.css' />
+    <link rel="stylesheet" href='https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css' />
+    <link rel="stylesheet" href='css/utils.css' />
+
+    <style>
+.jspsych-survey-multi-choice-preamble {
+            text-align: left !important;
+        }
+        .jspsych-survey-multi-choice-question {
+            text-align: left !important;
+        }
+        .jspsych-survey-multi-choice-option {
+            text-align: left !important;
+        }
+        .jspsych-instructions-content {
+            text-align: left !important;
+        }
+        .jspsych-html-button-response-stimulus {
+            text-align: left !important;
+        }
+        .jspsych-survey-html-form {
+            text-align: left !important;
+        }
+        ul {
+            text-align: left !important;
+            padding-left: 20px !important;
+        }
+
+    </style>
+
+    <script src='https://code.jquery.com/jquery-3.6.0.min.js'></script>
+    <script src='js/jspsych.js'></script>
+    <script src='js/timeme.min.js'></script>
+    <script src='https://proliferate.alps.science/static/js/proliferate.js'></script>
+    <script type="module" src='js/trials.js'></script>
+    <script src='js/plugin-html-button-response.js'></script>
+    <script src='js/plugin-survey-html-form.js'></script>
+    <script src='js/plugin-survey-multi-choice.js'></script>
+    <script src='js/plugin-instructions.js'></script>
+    <script src='js/consent.js'></script>
+    <script src='js/demographic_form.js'></script>
+    <script src='js/utils.js'></script>
+    <script src='instructions/instructions.js'></script>
+    <script src="https://unpkg.com/@jspsych-contrib/plugin-pipe"></script>
+</head>
+
+<body>
+
+<script type="module">
+    import { foil_trials } from './js/trials.js';
+
+    TimeMe.initialize({
+        currentPageName: 'page',
+        idleTimeoutInSeconds: 30
+    });
+
+    // Helper function to shuffle arrays
+    function shuffleArray(array) {
+        const newArray = [...array];
+        for (let i = newArray.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [newArray[i], newArray[j]] = [newArray[j], newArray[i]];
+        }
+        return newArray;
+    }
+
+    // Helper function to shuffle bullet points in HTML
+    function shuffleBulletPoints(htmlString) {
+        // Extract the list items
+        const liRegex = /<li>(.*?)<\/li>/g;
+        const matches = [...htmlString.matchAll(liRegex)];
+        const bulletPoints = matches.map(match => match[1]);
+        
+        // Shuffle the bullet points
+        const shuffledPoints = shuffleArray(bulletPoints);
+        
+        // Reconstruct the HTML with shuffled points
+        return `<ul><li>${shuffledPoints.join('</li><li>')}</li></ul>`;
+    }
+
+    const num_trials = foil_trials.length;
+    const trial_order = generate_trial_order(num_trials);
+    const progressIncrement = (0.82 - 0.08) / num_trials; // Distribute remaining progress (82% - 8%) across trials
+
+   // -----------------------------------------------------
+  // Initialize jspsych
+  // -----------------------------------------------------
+    var jsPsych = initJsPsych({
+        show_progress_bar: true,
+        auto_update_progress_bar: false,
+        on_load: function() {
+            if (window.location.protocol === 'file:') {
+                console.warn('Running via file:// protocol. Some features may be limited. Please run through a web server.');
+            }
+        },
+        on_trial_finish: function(data) {
+            data.subject_id = subject_id;
+            data.condition = "foil_selection";
+        },
+        on_finish: () => {
+            $('#jspsych-content').css('margin-top', 'auto');
+            $('#jspsych-content').html('<div style="margin: auto; text-align: left;"> <p>' +
+                ' Thank you for participating in this experiment! </p>' +
+                '<p> Redirecting you back to Prolific... </p>');
+            window.location = "https://app.prolific.com/submissions/complete?cc=C15Y7V7S";
+        }
+    });
+
+    // -----------------------------------------------------
+    // DataPipe setup
+    // -----------------------------------------------------
+    const subject_id = jsPsych.randomization.randomID(10);
+    const filename = `${subject_id}.csv`;
+            
+    // -----------------------------------------------------
+    // instructions
+    // -----------------------------------------------------    
+    const instructions = {
+        type: jsPsychInstructions,
+        pages: instruction_pages,
+        show_clickable_nav: true,
+        on_start: function() {jsPsych.setProgressBar(0.02); },
+        on_finish: function() { jsPsych.setProgressBar(0.08); }
+    };
+
+    // -----------------------------------------------------
+    // foil trial
+    // -----------------------------------------------------                
+    let foil_trial = {
+        timeline_variables: foil_trials,
+        timeline: [
+            {
+                type: jsPsychSurveyMultiChoice,
+                preamble: function() {
+                    const t = jsPsych.timelineVariable('scenario');
+                    const q = jsPsych.timelineVariable('question');
+                    const shuffledScenario = shuffleBulletPoints(t);
+                    return `<p><strong>Scenario:</strong> ${shuffledScenario}</p><p><strong>Question:</strong> ${q}</p>`;
+                },
+                questions: [
+                    {
+                        prompt: "What did the questioner mean?",
+                        options: function() {
+                            const options = jsPsych.timelineVariable('options');
+                            return shuffleArray([...options]);
+                        },
+                        required: true,
+                        horizontal: false
+                    }
+                ],
+                on_finish: function(data) {
+                    data.trial = jsPsych.timelineVariable('trial');
+                    var prog = jsPsych.getProgressBarCompleted();
+                    jsPsych.setProgressBar(prog + progressIncrement);
+                }
+            }
+        ],
+        trial: jsPsych.timelineVariable('trial'),
+        title: function() {
+            var html = 'Case ' + (trial_order.indexOf(jsPsych.timelineVariable('trial')) + 1);
+            html += ' of ' + num_trials;
+            return html;
+        },
+        randomize_order: true
+    };
+
+    // -----------------------------------------------------
+    // save data
+    // -----------------------------------------------------    
+    let save_data = {
+            type: jsPsychPipe,
+            action: "save",
+            experiment_id: "sAdxI87JCNcb",
+            filename: filename,
+            data_string: ()=>jsPsych.data.get().csv()
+            };
+
+    // -----------------------------------------------------
+    // compile timeline
+    // -----------------------------------------------------
+    let timeline = [];
+    timeline.push(consent);
+    timeline.push(instructions);
+    timeline.push(foil_trial);
+    timeline.push({
+        ...demographic_form, // Spread existing demographic_form properties
+        on_start: function() {
+            jsPsych.setProgressBar(0.9); // Set progress before demographics show
+            if (typeof demographic_form.on_start === 'function') {
+                demographic_form.on_start.call(this); // Call original on_start if it exists
+            }
+        }
+    });
+    timeline.push(save_data);
+    // -----------------------------------------------------
+    // run timeline
+    // -----------------------------------------------------
+    jsPsych.run(timeline);
+
+</script>
+
+</body>
+</html>

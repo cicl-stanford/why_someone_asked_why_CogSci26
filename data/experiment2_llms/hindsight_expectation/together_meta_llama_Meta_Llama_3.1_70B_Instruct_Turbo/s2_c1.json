@@ -1,0 +1,367 @@
+{
+  "condition": "hindsight_expectation",
+  "platform": "together",
+  "model": "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
+  "trial_id": "s2_c1",
+  "timestamp": "2026-01-20T15:17:20.809098",
+  "base_prompt": "You will be presented with scenarios.\nFor each scenario, you will be given an additional event that has happened and three potential other events.\nYour task is to choose the event you think could have happened instead of the given one: A, B, or C.\n\nScenario:\n- It has just started raining.\n- Justin thinks using his rain poncho is more convenient than putting on his rain jacket.\n- Justin's friend Frank has his own rain protection.\n\nEvent: Justin puts on his rain jacket.\n\nWhat do you think could have happened instead?\n\nOptions:\nA. Justin offers rain protection to Frank.\nB. Justin does not put on his rain jacket.\nC. Justin puts on his rain poncho.",
+  "options": [
+    "Justin offers rain protection to Frank.",
+    "Justin does not put on his rain jacket.",
+    "Justin puts on his rain poncho."
+  ],
+  "samples": [
+    {
+      "sample_index": 1,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 2,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 3,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 4,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 5,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 6,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 7,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 8,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 9,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 10,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 11,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 12,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 13,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 14,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 15,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 16,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 17,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 18,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 19,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 20,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 21,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 22,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 23,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 24,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 25,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 26,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 27,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 28,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 29,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 30,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 31,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 32,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 33,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 34,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 35,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 36,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 37,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 38,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 39,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 40,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 41,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 42,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 43,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 44,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 45,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 46,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 47,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 48,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 49,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    },
+    {
+      "sample_index": 50,
+      "choice_letter": "C",
+      "choice_index": 2,
+      "choice_text": "Justin puts on his rain poncho.",
+      "raw_response": "C"
+    }
+  ],
+  "samples_per_trial": 50,
+  "temperature": 0.7
+}

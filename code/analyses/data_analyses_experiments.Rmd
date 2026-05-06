@@ -1,0 +1,1308 @@
+---
+title: "Code for Paper: Asking Why Someone asked 'Why': Foil Inference in Human and LLM Question Interpretation"
+output:
+  html_document: default
+  pdf_document: default
+date: "`r Sys.Date()`"
+---
+
+```{r setup, include=TRUE}
+knitr::opts_chunk$set(echo = TRUE)
+
+```
+
+# Setup
+
+```{r libraries, message=FALSE, warning=FALSE}
+library(knitr)
+library(tidyverse)
+library(jsonlite)
+library(brms)
+library(patchwork)
+library(psych)
+library(ggh4x)
+```
+
+```{r source_helpers, include=TRUE}
+# All helper functions, mappings, canonical text vectors, and plot configuration live in helpers.R. See that file for definitions.
+source("helpers.R")
+```
+
+```{r paths, include=TRUE}
+# Human participant CSVs
+data_dir <- "../../data/experiment1_human"
+
+# LLM sampling JSONs
+llm_results_dir <- "../../data/experiment2_llms"
+```
+
+# Data Preparation
+
+```{r read_humans, include=TRUE}
+dat_human <- read_human_responses(data_dir)
+```
+
+```{r read_human_demographics, include=TRUE}
+demographics_human <- read_human_demographics(data_dir)
+demographics_summary <- summarize_demographics(demographics_human)
+```
+
+```{r read_llms, include=TRUE}
+dat_llm <- read_all_llm_responses(llm_results_dir)
+```
+
+```{r build_dat}
+# Combine to required schema 
+## dat_human has participant_id (from CSV filename); dat_llm has participant_id = NA.
+
+dat <- bind_rows(dat_human, dat_llm)
+
+vignette_lookup <- derive_scenario_context(dat$vignette_id) %>%
+  distinct(vignette_id, scenario, context)
+
+dat <- dat %>%
+  left_join(vignette_lookup, by = "vignette_id")
+
+required_cols <- c("agent_type", "model", "condition", "vignette_id", "participant_id", "choice")
+missing_cols <- setdiff(required_cols, names(dat))
+if (length(missing_cols) > 0) {
+  stop("Missing required columns in dat: ", paste(missing_cols, collapse = ", "))
+}
+
+# Standardize key labels and flag unexpected values to ensure reproducible analyses.
+dat$agent_type <- tolower(trimws(dat$agent_type))
+dat$model      <- tolower(trimws(dat$model))
+dat$condition  <- tolower(trimws(dat$condition))
+dat$choice     <- toupper(trimws(dat$choice))
+
+allowed_choices    <- CHOICE_LEVELS
+allowed_conditions <- CONDITIONS_ALL
+allowed_models     <- c("human", LLM_MODELS)
+allowed_agents     <- c("human", "llm")
+
+bad_choice <- setdiff(unique(dat$choice), allowed_choices)
+bad_cond   <- setdiff(unique(dat$condition), allowed_conditions)
+bad_model  <- setdiff(unique(dat$model), allowed_models)
+bad_agent  <- setdiff(unique(dat$agent_type), allowed_agents)
+
+if (length(bad_choice) > 0) {
+  stop("Unexpected values in dat$choice: ", paste(bad_choice, collapse = ", "))
+}
+if (length(bad_cond) > 0) {
+  stop("Unexpected values in dat$condition: ", paste(bad_cond, collapse = ", "))
+}
+if (length(bad_model) > 0) {
+  stop("Unexpected values in dat$model: ", paste(bad_model, collapse = ", "))
+}
+if (length(bad_agent) > 0) {
+  stop("Unexpected values in dat$agent_type: ", paste(bad_agent, collapse = ", "))
+}
+
+# Overview sample count
+table(dat$model, dat$condition)
+```
+
+# Human sample demographics
+
+```{r demographics_human_simple, include=TRUE, echo=FALSE, results='asis'}
+render_demo_table <- function(title, x, digits = NULL) {
+  cat(paste0("### ", title, "\n\n"))
+  if (is.null(x) || (is.data.frame(x) && nrow(x) == 0)) {
+    cat("_No data available._\n\n")
+    return(invisible(NULL))
+  }
+  if (is.null(digits)) {
+    cat(knitr::kable(x), sep = "\n")
+  } else {
+    cat(knitr::kable(x, digits = digits), sep = "\n")
+  }
+  cat("\n\n")
+}
+
+render_demo_table("Age summary", demographics_summary$age_summary, digits = 1)
+render_demo_table("N by condition", demographics_summary$by_condition_n)
+render_demo_table("Gender", demographics_summary$gender_counts, digits = 1)
+render_demo_table("Race", demographics_summary$race_counts, digits = 1)
+render_demo_table("Ethnicity", demographics_summary$ethnicity_counts, digits = 1)
+```
+
+# Bayesian Linear Regression Analyses
+
+
+## Prepare Data for Analyses
+
+```{r prepare_percentage_data, include=TRUE}
+## Prepare percentage data for regression 
+
+# Calculate percentages per model × vignette × condition × choice and ensure all choices are present
+data_percentages_long <- dat %>%
+  count(model, vignette_id, condition, choice, name = "n") %>%
+  group_by(model, vignette_id, condition) %>%
+  complete(choice = c("A", "B", "C"), fill = list(n = 0)) %>%
+  mutate(percent = n / sum(n) * 100) %>%
+  ungroup() %>%
+  mutate(
+    factor_level = case_when(
+      choice == "A" ~ "1",
+      choice == "B" ~ "2",
+      choice == "C" ~ "3",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  left_join(vignette_lookup, by = "vignette_id")
+
+# Pivot wider: condition types as columns (one row per model × scenario × context × factor_level)
+data_model_regression <- data_percentages_long %>%
+  select(model, scenario, context, factor_level, condition, percent) %>%
+  pivot_wider(
+    names_from = condition,
+    values_from = percent,
+    values_fill = 0
+  ) %>%
+  rename(
+    foil_selection = foil,
+    prior_expectation = prior,
+    closeness = close,
+    hindsight_expectation = hindsight
+  )
+```
+
+## Descriptive correlations (Humans + LLMs)
+
+```{r descriptive_correlations_humans_llms, echo=TRUE, message=FALSE, warning=TRUE, results='asis'}
+# Pearsonncorrelations: humans, pooled LLMs, and each LLM separately.
+
+llm_models <- LLM_MODELS  # local alias kept for downstream chunks
+
+corr_targets <- list(
+  human   = data_model_regression %>% filter(model == "human"),
+  llm_all = data_model_regression %>% filter(model != "human")
+)
+for (m in llm_models) {
+  corr_targets[[m]] <- data_model_regression %>% filter(model == m)
+}
+
+corr_rows <- list()
+matrix_rows <- list()
+for (nm in names(corr_targets)) {
+  df_nm <- corr_targets[[nm]]
+  if (nrow(df_nm) == 0) next
+
+  out <- get_corr_summary(df_nm)
+  p_mat <- out$corr_test$p
+
+  corr_rows[[nm]] <- tibble::tibble(
+    model = nm,
+    n = out$n,
+    cor_H1_foil_exp = out$cor_H1_foil_exp,
+    p_H1_foil_exp = p_mat["foil_selection", "prior_expectation"],
+    cor_H2_foil_clos = out$cor_H2_foil_clos,
+    p_H2_foil_clos = p_mat["foil_selection", "closeness"],
+    cor_H3_foil_hind = out$cor_H3_foil_hind,
+    p_H3_foil_hind = p_mat["foil_selection", "hindsight_expectation"],
+    cor_exp_hind = out$cor_exp_hind,
+    p_exp_hind = p_mat["prior_expectation", "hindsight_expectation"],
+    cor_clos_hind = out$cor_clos_hind,
+    p_clos_hind = p_mat["closeness", "hindsight_expectation"],
+    cor_clos_exp = out$cor_clos_exp,
+    p_clos_exp = p_mat["closeness", "prior_expectation"]
+  )
+
+  r_long <- matrix_to_long_df(out$corr_test$r, value_name = "r") %>% mutate(model = nm)
+  p_long <- matrix_to_long_df(out$corr_test$p, value_name = "p") %>% mutate(model = nm)
+  n_long <- matrix_to_long_df(out$corr_test$n, value_name = "n_pair") %>% mutate(model = nm)
+
+  matrix_rows[[nm]] <- r_long %>%
+    left_join(p_long, by = c("model", "outcome", "term")) %>%
+    left_join(n_long, by = c("model", "outcome", "term"))
+}
+
+correlations_by_model <- bind_rows(corr_rows) %>%
+  mutate(model = factor(model, levels = c("human", "llm_all", llm_models))) %>%
+  arrange(model)
+
+if (nrow(correlations_by_model) == 0) {
+  cat("_No correlation rows available._\n")
+} else {
+  comp_levels <- c(
+    "H1_foil_exp", "H2_foil_clos", "H3_foil_hind",
+    "exp_hind", "clos_hind", "clos_exp"
+  )
+  comp_labels <- c(
+    "H1: foil–prior",
+    "H2: foil–close",
+    "H3: foil–hindsight",
+    "prior–hindsight",
+    "close–hindsight",
+    "close–prior"
+  )
+  correlations_display <- correlations_by_model %>%
+    pivot_longer(
+      cols = -c(model, n),
+      names_to = c(".value", "comparison"),
+      names_pattern = "^(cor|p)_(.+)$"
+    ) %>%
+    mutate(comparison = factor(comparison, levels = comp_levels, labels = comp_labels)) %>%
+    arrange(model, comparison) %>%
+    mutate(`r (p)` = sprintf("%.3f (%.3f)", cor, p)) %>%
+    select(model, n, comparison, `r (p)`)
+  cat(knitr::kable(correlations_display), sep = "\n")
+  cat("\n")
+}
+```
+
+## Run Models Humans
+
+```{r bayesian_regression_humans, include=TRUE, echo=TRUE, message=FALSE, warning=FALSE, results='hide', cache=TRUE}
+# Bayesian regression for humans (H1-H4) 
+set.seed(ANALYSIS_SEED)
+sampler_control <- list(adapt_delta = 0.99, max_treedepth = 15)
+data_human_regression <- data_model_regression %>% filter(model == "human")
+model_human_H1 <- brm(formula = foil_selection ~ 1 + prior_expectation, data = data_human_regression, silent = 2, refresh = 0, seed = ANALYSIS_SEED, control = sampler_control)
+model_human_H2 <- brm(formula = foil_selection ~ 1 + closeness, data = data_human_regression, silent = 2, refresh = 0, seed = ANALYSIS_SEED, control = sampler_control)
+model_human_H3 <- brm(formula = foil_selection ~ 1 + hindsight_expectation, data = data_human_regression, silent = 2, refresh = 0, seed = ANALYSIS_SEED, control = sampler_control)
+model_human_H4 <- brm(formula = foil_selection ~ 1 + hindsight_expectation + prior_expectation + closeness, data = data_human_regression, silent = 2, refresh = 0, seed = ANALYSIS_SEED, control = sampler_control)
+```
+
+
+## Run Models LLMs
+
+```{r bayesian_regression_llms, include=TRUE, echo=TRUE, message=FALSE, warning=FALSE, results='hide', cache=TRUE}
+# Bayesian regression for each LLM separately (H1-H4)
+set.seed(ANALYSIS_SEED)
+sampler_control <- list(adapt_delta = 0.99, max_treedepth = 15)
+model_llm_H1 <- list(); model_llm_H2 <- list(); model_llm_H3 <- list(); model_llm_H4 <- list()
+
+for (m in llm_models) {
+  data_llm_regression <- data_model_regression %>% filter(model == m)
+  if (nrow(data_llm_regression) > 0) {
+    model_llm_H1[[m]] <- brm(formula = foil_selection ~ 1 + prior_expectation, data = data_llm_regression, silent = 2, refresh = 0, seed = ANALYSIS_SEED, control = sampler_control)
+    model_llm_H2[[m]] <- brm(formula = foil_selection ~ 1 + closeness, data = data_llm_regression, silent = 2, refresh = 0, seed = ANALYSIS_SEED, control = sampler_control)
+    model_llm_H3[[m]] <- brm(formula = foil_selection ~ 1 + hindsight_expectation, data = data_llm_regression, silent = 2, refresh = 0, seed = ANALYSIS_SEED, control = sampler_control)
+    model_llm_H4[[m]] <- brm(formula = foil_selection ~ 1 + hindsight_expectation + prior_expectation + closeness, data = data_llm_regression, silent = 2, refresh = 0, seed = ANALYSIS_SEED, control = sampler_control)
+  }
+}
+```
+
+## Model Inspection
+```{r model_summaries_humans, warning=TRUE}
+print_h_block(model_human_H1, model_human_H2, model_human_H3, model_human_H4,
+              label = "Humans")
+```
+
+
+```{r model_summaries_llms, warning=TRUE}
+for (m in llm_models) {
+  print_h_block(
+    model_llm_H1[[m]], model_llm_H2[[m]], model_llm_H3[[m]], model_llm_H4[[m]],
+    label = paste0("LLM: ", m)
+  )
+}
+```
+
+
+# Bayesian Multinominal Predictions
+
+## Bayesian Multinominal Predictions for Human Data
+
+```{r bayes_multinom_humans_fit, include=TRUE, echo=TRUE, message=FALSE, warning=FALSE, results='hide', cache=TRUE}
+# Bayesian multinomial model for human foil selection.
+# Three predictor subsets (one per condition) used to fit brms
+# multinomial models; one target subset used as newdata for test-set ELPD.
+
+sampler_control <- list(adapt_delta = 0.99, max_treedepth = 15)
+
+data_prior_expectation     <- make_choice_subset(dat, "human", "prior")
+data_closeness             <- make_choice_subset(dat, "human", "close")
+data_hindsight_expectation <- make_choice_subset(dat, "human", "hindsight")
+data_foil                  <- make_choice_subset(dat, "human", "foil")
+
+# Regularizing priors (helps avoid extreme logits)
+priors_cat <- c(
+  # Intercepts for the two logits (B vs A, C vs A)
+  prior(normal(0, 5), class = "Intercept", dpar = "muB"),
+  prior(normal(0, 5), class = "Intercept", dpar = "muC"),
+
+  # SD of vignette random intercepts for each logit
+  prior(exponential(2), class = "sd", group = "vignette_id", dpar = "muB"),
+  prior(exponential(2), class = "sd", group = "vignette_id", dpar = "muC")
+)
+
+
+# Fit three brms categorical models (one per training condition)
+fit_prior_brms <- brm(
+  choice ~ 1 + (1 | vignette_id),
+  data = data_prior_expectation,
+  family = categorical(link = "logit"),
+  prior = priors_cat,
+  cores = 2,
+  backend = "rstan",
+  save_pars = save_pars(all = TRUE),
+  silent = 2,
+  refresh = 0,
+  seed = ANALYSIS_SEED,
+  control = sampler_control
+)
+
+fit_closeness_brms <- brm(
+  choice ~ 1 + (1 | vignette_id),
+  data = data_closeness,
+  family = categorical(link = "logit"),
+  prior = priors_cat,
+  cores = 2,
+  backend = "rstan",
+  save_pars = save_pars(all = TRUE),
+  silent = 2,
+  refresh = 0,
+  seed = ANALYSIS_SEED,
+  control = sampler_control
+)
+
+fit_hindsight_brms <- brm(
+  choice ~ 1 + (1 | vignette_id),
+  data = data_hindsight_expectation,
+  family = categorical(link = "logit"),
+  prior = priors_cat,
+  cores = 2,
+  backend = "rstan",
+  save_pars = save_pars(all = TRUE),
+  silent = 2,
+  refresh = 0,
+  seed = ANALYSIS_SEED,
+  control = sampler_control
+)
+
+# Score each model on the FOIL test set ---
+score_prior     <- elpd_test(fit_prior_brms,     data_foil)
+score_closeness <- elpd_test(fit_closeness_brms, data_foil)
+score_hindsight <- elpd_test(fit_hindsight_brms, data_foil)
+
+#Uniform baseline on FOIL
+N <- nrow(data_foil)
+elpd_uniform_total <- N * log(1/3)
+se_uniform_total   <- 0  # constant log score → zero variance
+
+# Summary table
+elpd_table <- data.frame(
+  Model = c("Prior", "Closeness", "Hindsight", "Uniform"),
+  ELPD_test = c(
+    score_prior$elpd_total,
+    score_closeness$elpd_total,
+    score_hindsight$elpd_total,
+    elpd_uniform_total
+  ),
+  SE_test = c(
+    score_prior$se_total,
+    score_closeness$se_total,
+    score_hindsight$se_total,
+    se_uniform_total
+  )
+)
+
+elpd_table$Delta_vs_uniform <- elpd_table$ELPD_test - elpd_uniform_total
+elpd_table <- elpd_table[order(-elpd_table$ELPD_test), ]
+```
+
+### Inspection: human multinomial (test-set ELPD on foil)
+
+```{r bayes_multinom_humans_inspect, echo=TRUE, message=FALSE, warning=FALSE, results='asis'}
+cat(knitr::kable(
+  elpd_table,
+  digits = 2,
+  format = "html",
+  row.names = FALSE,
+  caption = "Human multinomial: test-set ELPD on foil",
+  table.attr = "class=\"table table-striped\" style=\"width: auto; margin-left: 0;\""
+))
+```
+
+## Bayesian Multinomial Predictions for LLM Data
+
+```{r bayes_multinom_llms_fit, include=TRUE, echo=TRUE, message=FALSE, warning=FALSE, results='hide', cache=TRUE}
+# Same multinomial analysis as for humans, run within each LLM:
+# predictor conditions (prior, close, hindsight) -> foil selection; test-set ELPD on foil (same as humans).
+fit_prior_brms_llm     <- list()
+fit_closeness_brms_llm <- list()
+fit_hindsight_brms_llm <- list()
+elpd_table_llm         <- list()
+multinom_llm_scores    <- list()
+
+for (m in llm_models) {
+  data_prior_m     <- make_choice_subset(dat, m, "prior")
+  data_close_m     <- make_choice_subset(dat, m, "close")
+  data_hindsight_m <- make_choice_subset(dat, m, "hindsight")
+  data_foil_m      <- make_choice_subset(dat, m, "foil")
+
+  if (nrow(data_prior_m) > 0 && nrow(data_foil_m) > 0) {
+    fit_prior_brms_llm[[m]] <- brm(
+      choice ~ 1 + (1 | vignette_id),
+      data = data_prior_m,
+      family = categorical(link = "logit"),
+      prior = priors_cat,
+      cores = 2,
+      backend = "rstan",
+      save_pars = save_pars(all = TRUE),
+      silent = 2,
+      refresh = 0,
+      seed = ANALYSIS_SEED,
+      control = sampler_control
+    )
+    fit_closeness_brms_llm[[m]] <- brm(
+      choice ~ 1 + (1 | vignette_id),
+      data = data_close_m,
+      family = categorical(link = "logit"),
+      prior = priors_cat,
+      cores = 2,
+      backend = "rstan",
+      save_pars = save_pars(all = TRUE),
+      silent = 2,
+      refresh = 0,
+      seed = ANALYSIS_SEED,
+      control = sampler_control
+    )
+    fit_hindsight_brms_llm[[m]] <- brm(
+      choice ~ 1 + (1 | vignette_id),
+      data = data_hindsight_m,
+      family = categorical(link = "logit"),
+      prior = priors_cat,
+      cores = 2,
+      backend = "rstan",
+      save_pars = save_pars(all = TRUE),
+      silent = 2,
+      refresh = 0,
+      seed = ANALYSIS_SEED,
+      control = sampler_control
+    )
+
+    # Test-set ELPD on FOIL
+    score_prior_m     <- elpd_test(fit_prior_brms_llm[[m]],     data_foil_m)
+    score_closeness_m <- elpd_test(fit_closeness_brms_llm[[m]], data_foil_m)
+    score_hindsight_m <- elpd_test(fit_hindsight_brms_llm[[m]], data_foil_m)
+
+    N_m <- nrow(data_foil_m)
+    elpd_uniform_m <- N_m * log(1/3)
+
+    elpd_table_m <- data.frame(
+      Model = c("Prior", "Closeness", "Hindsight", "Uniform"),
+      ELPD_test = c(
+        score_prior_m$elpd_total,
+        score_closeness_m$elpd_total,
+        score_hindsight_m$elpd_total,
+        elpd_uniform_m
+      ),
+      SE_test = c(
+        score_prior_m$se_total,
+        score_closeness_m$se_total,
+        score_hindsight_m$se_total,
+        0
+      )
+    )
+    elpd_table_m$Delta_vs_uniform <- elpd_table_m$ELPD_test - elpd_uniform_m
+    elpd_table_m <- elpd_table_m[order(-elpd_table_m$ELPD_test), ]
+    elpd_table_llm[[m]] <- elpd_table_m
+    multinom_llm_scores[[m]] <- list(
+      prior     = score_prior_m,
+      closeness = score_closeness_m,
+      hindsight = score_hindsight_m,
+      N         = N_m
+    )
+  }
+}
+```
+
+### Inspection: LLM multinomial (test-set ELPD on foil)
+
+```{r bayes_multinom_llms_inspect, echo=TRUE, message=FALSE, warning=FALSE, results='asis'}
+tbl_attr <- "class=\"table table-striped\" style=\"width: auto; margin-left: 0;\""
+
+for (m in llm_models) {
+  sc <- multinom_llm_scores[[m]]
+  if (is.null(sc)) next
+
+  elpd_uniform_m <- sc$N * log(1 / 3)
+  elpd_hc <- compare_elpd(sc$hindsight, sc$closeness)
+  elpd_hp <- compare_elpd(sc$hindsight, sc$prior)
+  elpd_cp <- compare_elpd(sc$closeness, sc$prior)
+  pair_df <- data.frame(
+    comparison = c(
+      "Hindsight − Closeness",
+      "Hindsight − Prior",
+      "Closeness − Prior"
+    ),
+    diff = c(elpd_hc[["diff"]], elpd_hp[["diff"]], elpd_cp[["diff"]]),
+    se = c(elpd_hc[["se"]], elpd_hp[["se"]], elpd_cp[["se"]]),
+    stringsAsFactors = FALSE
+  )
+  per_obs_df <- data.frame(
+    predictor = c("Prior", "Closeness", "Hindsight"),
+    delta_elpd_per_obs = c(
+      (sc$prior$elpd_total - elpd_uniform_m) / sc$N,
+      (sc$closeness$elpd_total - elpd_uniform_m) / sc$N,
+      (sc$hindsight$elpd_total - elpd_uniform_m) / sc$N
+    ),
+    stringsAsFactors = FALSE
+  )
+
+  cat(paste0("\n<h4>Test-set ELPD on foil — ", m, "</h4>\n"))
+  cat(knitr::kable(
+    elpd_table_llm[[m]],
+    digits = 2,
+    format = "html",
+    row.names = FALSE,
+    caption = paste0("ELPD summary (", m, ")"),
+    table.attr = tbl_attr
+  ))
+  cat(knitr::kable(
+    pair_df,
+    digits = 2,
+    format = "html",
+    row.names = FALSE,
+    col.names = c("Comparison", "ELPD diff", "SE"),
+    caption = "Pairwise ELPD differences (sum of pointwise log-score differences; SE)",
+    table.attr = tbl_attr
+  ))
+  cat(knitr::kable(
+    per_obs_df,
+    digits = 3,
+    format = "html",
+    row.names = FALSE,
+    col.names = c("Predictor", "ΔELPD vs uniform (nats / observation)"),
+    caption = "Per-observation ΔELPD vs uniform baseline",
+    table.attr = tbl_attr
+  ))
+}
+```
+
+# Cross-Entropy: Human vs LLM Selection (Dirichlet-Smoothed LLM)
+
+```{r cross_entropy_human_llm, cache=TRUE}
+# Cross-entropy H(human, LLM) per vignette, for all four conditions.
+# Human = empirical; LLM = Dirichlet-smoothed. Lower mean CE = closer to human distribution.
+
+n_boot <- 5000
+set.seed(ANALYSIS_SEED)
+
+all_conditions <- c("foil", "prior", "close", "hindsight")
+
+# Raw human and LLM data for all conditions
+human_raw_all <- dat %>%
+  filter(model == "human") %>%
+  mutate(vignette_id = as.character(vignette_id), choice = as.character(choice)) %>%
+  select(condition, vignette_id, participant_id, choice)
+
+llm_raw_all <- dat %>%
+  filter(model != "human") %>%
+  mutate(vignette_id = as.character(vignette_id), choice = as.character(choice)) %>%
+  select(condition, vignette_id, model, choice)
+
+alpha_llm <- 0.5
+
+# Run for each condition × LLM
+results_cross_entropy <- purrr::map(all_conditions, function(cond) {
+  human_dist_cond <- make_dist(
+    human_raw_all %>% filter(condition == cond) %>% select(vignette_id, choice),
+    alpha = NULL
+  ) %>% rename(p_human = p)
+
+  llm_raw_all %>%
+    filter(condition == cond) %>%
+    group_by(model) %>%
+    group_map(~{
+      out <- cross_entropy_human_to_llm(
+        llm_raw_one_model = .x %>% select(vignette_id, choice),
+        human_dist = human_dist_cond,
+        alpha_llm = alpha_llm,
+        n_boot = n_boot
+      )
+      out$summary %>% mutate(model = .y$model, condition = cond)
+    }) %>%
+    bind_rows()
+}) %>% dplyr::bind_rows() %>%
+  arrange(condition, mean_ce_nats)
+
+# Keep full table in-memory; printing happens after adding the human baseline.
+```
+
+
+```{r split_half_ce_baseline, cache=TRUE}
+# Split-half CE baseline for all four conditions.
+# Within each condition, randomly split human participants into two halves,
+# use one half as the target distribution and the other (Dirichlet-smoothed) as the predictor.
+# Repeat 2000 times per condition to get a stable estimate of human-vs-human CE.
+
+n_splits <- 2000
+set.seed(ANALYSIS_SEED)
+
+split_half_summary_all <- purrr::map(all_conditions, function(cond) {
+  human_cond <- human_raw_all %>%
+    filter(condition == cond) %>%
+    select(vignette_id, participant_id, choice)
+
+  ces <- replicate(n_splits, split_half_ce_one(human_cond))
+
+  tibble(
+    condition        = cond,
+    model            = "human_split_half",
+    mean_ce_nats     = mean(ces),
+    ce_uniform_nats  = -log(1/3),
+    delta_vs_uniform = -log(1/3) - mean(ces),
+    ce_ci_low        = quantile(ces, 0.025),
+    ce_ci_med        = quantile(ces, 0.500),
+    ce_ci_high       = quantile(ces, 0.975),
+    delta_ci_low     = -log(1/3) - quantile(ces, 0.975),
+    delta_ci_med     = -log(1/3) - quantile(ces, 0.500),
+    delta_ci_high    = -log(1/3) - quantile(ces, 0.025),
+    alpha_llm        = NA_real_,
+    n_boot           = n_splits
+  )
+}) %>% dplyr::bind_rows()
+
+# Append human_split_half rows to LLM CE results for easy comparison per condition
+results_cross_entropy_with_baseline <- bind_rows(
+  results_cross_entropy,
+  split_half_summary_all
+) %>%
+  arrange(condition, mean_ce_nats)
+
+results_cross_entropy_with_baseline %>%
+  transmute(
+    condition,
+    model,
+    mean_ce_nats    = round(mean_ce_nats, 3),
+    ce_uniform_nats = round(ce_uniform_nats, 3),
+    ce_95ci         = paste0("[", round(ce_ci_low, 3), ", ", round(ce_ci_high, 3), "]"),
+    delta_vs_uniform = round(delta_vs_uniform, 3),
+    delta_95ci      = paste0("[", round(delta_ci_low, 3), ", ", round(delta_ci_high, 3), "]")
+  ) %>%
+  as.data.frame() %>%
+  knitr::kable()
+```
+
+## Modal Match Rate: LLM vs Human
+
+```{r modal_match_rate}
+# Modal match rate for all four conditions.
+# For each vignette × condition, find the modal human choice and the modal LLM choice.
+# Match rate = fraction of vignettes where they agree.
+# Binomial 95% CIs (Clopper-Pearson) per model × condition.
+
+human_modal_all <- human_raw_all %>%
+  count(condition, vignette_id, choice) %>%
+  group_by(condition, vignette_id) %>%
+  slice_max(n, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  rename(human_modal_choice = choice, human_modal_n = n)
+
+llm_modal_all <- llm_raw_all %>%
+  count(condition, vignette_id, model, choice) %>%
+  group_by(condition, vignette_id, model) %>%
+  slice_max(n, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  rename(llm_modal_choice = choice, llm_modal_n = n)
+
+modal_match_all <- llm_modal_all %>%
+  left_join(
+    human_modal_all %>% select(condition, vignette_id, human_modal_choice),
+    by = c("condition", "vignette_id")
+  ) %>%
+  mutate(match = llm_modal_choice == human_modal_choice) %>%
+  group_by(condition, model) %>%
+  dplyr::summarize(
+    n_match     = sum(match),
+    n_vignettes = n(),
+    match_rate  = mean(match),
+    .groups     = "drop"
+  ) %>%
+  rowwise() %>%
+  mutate(
+    ci_low  = binom.test(n_match, n_vignettes)$conf.int[1],
+    ci_high = binom.test(n_match, n_vignettes)$conf.int[2]
+  ) %>%
+  ungroup() %>%
+  arrange(condition, desc(match_rate))
+
+cat(sprintf("Chance = 1/3 (%.1f%%)\n\n", 100/3))
+modal_match_all
+```
+
+# Plotting
+
+## Setup
+
+```{r prereg_plot_dirs, include=TRUE}
+dir_scatter   <- "plots/scatterplots"
+dir_pred_regression <- "plots/prediction_plots"
+dir_scenarios <- "plots/scenarios"
+dir.create(dir_scatter, recursive = TRUE, showWarnings = FALSE)
+dir.create(dir_pred_regression, recursive = TRUE, showWarnings = FALSE)
+dir.create(dir_scenarios, recursive = TRUE, showWarnings = FALSE)
+```
+
+## Descriptive Patterns 
+
+### Descriptive Pattern for all three predictor conditions + foil condition for humans
+
+```{r descriptive_plots_scenarios, include=TRUE, eval=!knitr::is_html_output(), cache=TRUE}
+## Descriptive bar plots per scenario (human data): foil, prior, close, hindsight ----
+
+set.seed(ANALYSIS_SEED)
+n_boot <- BOOT_N_DEFAULT
+
+conditions <- list(
+  foil      = "Foil selection",
+  prior     = "Prior expectation",
+  close     = "Closeness",
+  hindsight = "Hindsight expectation"
+)
+
+
+pdf_device <- grDevices::pdf
+
+for (sce_num in 1:5) {
+  sid <- paste0("s", sce_num)
+  scenario_label <- paste0("Scenario ", sce_num)
+
+  # Raw scenario data with stable keys
+  scenario_dat_raw <- dat %>%
+    filter(model == "human", scenario == sid) %>%
+    mutate(
+      condition  = as.character(condition),  # foil/prior/close/hindsight
+      context_id = as.character(context),    # c1/c2/c3
+      option     = as.character(choice)      # A/B/C
+    )
+
+  # Bar percentages (stable keys)
+  scenario_pct <- scenario_dat_raw %>%
+    count(condition, context_id, option, name = "n") %>%
+    group_by(condition, context_id) %>%
+    mutate(percent = 100 * n / sum(n)) %>%
+    ungroup() %>%
+    tidyr::complete(
+      condition,
+      context_id,
+      option = c("A","B","C"),
+      fill = list(n = 0, percent = 0)
+    )
+
+  # Bootstrap CI table
+  boot_ci <- bootstrap_percent_ci(
+    scenario_dat_raw %>% transmute(condition, context_id, choice = option),
+    group_cols = c("condition", "context_id"),
+    option_col = "choice",
+    n_boot     = n_boot,
+    lo_name    = "lo",
+    hi_name    = "hi"
+  )
+
+  # Split per condition + merge CI
+  scenario_pct_foil      <- scenario_pct %>% filter(condition == "foil")      %>% merge_pct_with_ci(boot_ci)
+  scenario_pct_prior     <- scenario_pct %>% filter(condition == "prior")     %>% merge_pct_with_ci(boot_ci)
+  scenario_pct_close     <- scenario_pct %>% filter(condition == "close")     %>% merge_pct_with_ci(boot_ci)
+  scenario_pct_hindsight <- scenario_pct %>% filter(condition == "hindsight") %>% merge_pct_with_ci(boot_ci)
+
+  # Combined 2x2: i) = Prior expectation, ii) = Closeness, iii) = Hindsight, iv) = Foil
+  p_foil      <- make_descriptive_plot(scenario_pct_foil,      "foil",      conditions[["foil"]],      scenario_label)
+  p_prior     <- make_descriptive_plot(scenario_pct_prior,     "prior",     conditions[["prior"]],     scenario_label)
+  p_close     <- make_descriptive_plot(scenario_pct_close,     "close",     conditions[["close"]],     scenario_label)
+  p_hindsight <- make_descriptive_plot(scenario_pct_hindsight, "hindsight", conditions[["hindsight"]], scenario_label)
+
+  p_combined <- (p_prior + p_close) / (p_hindsight + p_foil) +
+    patchwork::plot_annotation(tag_levels = "i", tag_suffix = ")") +
+    plot_layout() &
+    theme(plot.margin = margin(0, 0, 0, 0))
+
+  combined_path <- file.path(dir_scenarios, paste0("scenario", sce_num, "_descriptive_combined.pdf"))
+  ggsave(combined_path, p_combined, width = 12, height = 8, device = pdf_device)
+}
+```
+
+## Descriptive Foil Selection plot for all LLMs as Grid
+```{r descriptive_foil_llms_ci, include=TRUE, warning=FALSE, fig.width=14, fig.height=6, out.width="100%", fig.align="center", eval=!knitr::is_html_output(), cache=TRUE}
+# Descriptive LLM+Human grid for foil selection with 95% bootstrap CIs.
+set.seed(ANALYSIS_SEED)
+boot_ci_llm_foil <- bootstrap_percent_ci(
+  dat %>%
+    filter(model %in% llm_models, condition == "foil") %>%
+    mutate(vignette_id = as.character(vignette_id)) %>%
+    select(model, vignette_id, choice),
+  group_cols = c("model", "vignette_id"),
+  option_col = "choice",
+  n_boot     = BOOT_N_DEFAULT,
+  lo_name    = "boot_lo",
+  hi_name    = "boot_hi"
+)
+
+model_pretty_facet_levels <- c(llm_display_names[llm_models], "Human")
+
+# LLM CI data
+boot_ci_foil_llms <- boot_ci_llm_foil %>%
+  mutate(
+    scenario     = factor(str_extract(vignette_id, "s[1-5]"), levels = paste0("s", 1:5), labels = paste0("Scenario ", 1:5)),
+    context      = factor(str_extract(vignette_id, "c[1-3]"), levels = c("c1","c2","c3"), labels = c("Context 1","Context 2","Context 3")),
+    factor_level = match(option, c("A", "B", "C")) %>% as.character(),
+    model_pretty = factor(llm_display_names[model], levels = model_pretty_facet_levels),
+    source       = "LLM"
+  ) %>%
+  select(model_pretty, scenario, context, factor_level, boot_lo, boot_hi, source) %>%
+  mutate(boot_lo = pmin(100, pmax(0, boot_lo)), boot_hi = pmin(100, pmax(0, boot_hi)))
+
+# Human foil CI data (single facet row)
+set.seed(ANALYSIS_SEED)
+boot_ci_human_foil_grid_raw <- bootstrap_percent_ci(
+  dat %>%
+    filter(model == "human", condition == "foil") %>%
+    mutate(vignette_id = as.character(vignette_id)) %>%
+    select(vignette_id, choice),
+  group_cols = "vignette_id",
+  option_col = "choice",
+  option_levels = c("A", "B", "C"),
+  n_boot = 2000L,
+  lo_name = "boot_lo",
+  hi_name = "boot_hi"
+) %>%
+  mutate(
+    scenario     = factor(str_extract(vignette_id, "s[1-5]"), levels = paste0("s", 1:5), labels = paste0("Scenario ", 1:5)),
+    context      = factor(str_extract(vignette_id, "c[1-3]"), levels = c("c1","c2","c3"), labels = c("Context 1","Context 2","Context 3")),
+    factor_level = match(option, c("A", "B", "C")) %>% as.character(),
+    source       = "Human"
+  ) %>%
+  select(scenario, context, factor_level, boot_lo, boot_hi, source) %>%
+  mutate(boot_lo = pmin(100, pmax(0, boot_lo)), boot_hi = pmin(100, pmax(0, boot_hi))) %>%
+  mutate(model_pretty = factor("Human", levels = model_pretty_facet_levels))
+
+boot_ci_foil_combined <- bind_rows(boot_ci_foil_llms, boot_ci_human_foil_grid_raw) %>%
+  mutate(source = factor(source, levels = c("Human", "LLM")))
+
+# LLM bar data
+descriptive_foil_data_llms <- dat %>%
+  filter(model %in% llm_models, condition == "foil") %>%
+  count(model, vignette_id, choice, name = "n") %>%
+  group_by(model, vignette_id) %>%
+  complete(choice = c("A", "B", "C"), fill = list(n = 0)) %>%
+  mutate(percent = 100 * n / sum(n)) %>%
+  ungroup() %>%
+  mutate(
+    scenario     = factor(str_extract(vignette_id, "s[1-5]"), levels = paste0("s", 1:5), labels = paste0("Scenario ", 1:5)),
+    context      = factor(str_extract(vignette_id, "c[1-3]"), levels = c("c1","c2","c3"), labels = c("Context 1","Context 2","Context 3")),
+    factor_level = match(choice, c("A", "B", "C")) %>% as.character(),
+    model_pretty = factor(llm_display_names[model], levels = model_pretty_facet_levels),
+    source       = "LLM"
+  )
+
+descriptive_foil_data_human_row <- dat %>%
+  filter(model == "human", condition == "foil") %>%
+  count(vignette_id, choice, name = "n") %>%
+  group_by(vignette_id) %>%
+  complete(choice = c("A", "B", "C"), fill = list(n = 0)) %>%
+  mutate(percent = 100 * n / sum(n)) %>%
+  ungroup() %>%
+  mutate(
+    scenario     = factor(str_extract(vignette_id, "s[1-5]"), levels = paste0("s", 1:5), labels = paste0("Scenario ", 1:5)),
+    context      = factor(str_extract(vignette_id, "c[1-3]"), levels = c("c1","c2","c3"), labels = c("Context 1","Context 2","Context 3")),
+    factor_level = match(choice, c("A", "B", "C")) %>% as.character(),
+    source       = "Human",
+    model_pretty = factor("Human", levels = model_pretty_facet_levels)
+  ) %>%
+  select(model_pretty, scenario, context, factor_level, percent, source)
+
+# Combined bar data
+descriptive_foil_data_combined <- bind_rows(
+  descriptive_foil_data_llms %>% select(model_pretty, scenario, context, factor_level, percent, source),
+  descriptive_foil_data_human_row
+) %>%
+  mutate(source = factor(source, levels = c("Human", "LLM")))
+
+# Colors
+color_human_foil <- "#83cbea"
+color_llm_foil   <- "#0059b3"
+dodge_w          <- 0.75
+
+descriptive_foil_grid_llms <- ggplot(
+    descriptive_foil_data_combined,
+    aes(x = factor(factor_level, levels = c("1","2","3")), y = percent, fill = source)
+  ) +
+  geom_col(position = position_dodge(width = dodge_w), width = dodge_w * 0.85) +
+  facet_nested(
+    model_pretty ~ scenario + context,
+    switch = "y",
+    axes = "x",
+    nest_line = element_blank(),
+    strip = strip_nested(
+      text_x = list(
+        element_text(size = 52),
+        element_text(size = 42, face = "plain")
+      ),
+      background_x = list(
+        element_blank(),
+        element_blank()
+      ),
+      by_layer_x = TRUE
+    )
+  ) +
+  scale_x_discrete(labels = c("1" = "A", "2" = "B", "3" = "C")) +
+  scale_fill_manual(
+    values = c(Human = color_human_foil, LLM = color_llm_foil),
+    name   = NULL
+  ) +
+  coord_cartesian(ylim = c(0, 100)) +
+  labs(
+    x = "Option",
+    y = "Percentage of Selecting each Foil Option"
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid.major    = element_blank(),
+    panel.grid.minor    = element_blank(),
+    panel.spacing.x     = unit(4, "mm"),
+    legend.position     = "bottom",
+    legend.box          = "vertical",
+    legend.spacing.x    = unit(1.2, "cm"),
+    legend.spacing.y    = unit(0.4, "cm"),
+    legend.title        = element_text(size = 60),
+    legend.text         = element_text(size = 60),
+    legend.key.width    = unit(2.0, "cm"),
+    legend.key.height   = unit(1.8, "cm"),
+    legend.key.size     = unit(1.6, "cm"),
+    strip.placement     = "outside",
+    strip.background    = element_blank(),
+    strip.text.y.left   = element_text(angle = 90, size = 40),
+    axis.title          = element_text(size = 56),
+    axis.title.y        = element_text(size = 62),
+    axis.text           = element_text(size = 36),
+    axis.line.x         = element_line(colour = "gray20", linewidth = 0.5),
+    axis.line.y         = element_line(colour = "gray20", linewidth = 0.5),
+    axis.ticks          = element_line(colour = "gray20", linewidth = 0.5),
+    axis.ticks.length   = unit(0.2, "cm")
+  )
+
+descriptive_foil_grid_llms_ci <- descriptive_foil_grid_llms +
+  geom_linerange(
+    data = boot_ci_foil_combined,
+    aes(
+      x     = factor(factor_level, levels = c("1","2","3")),
+      ymin  = boot_lo,
+      ymax  = boot_hi,
+      group = source
+    ),
+    position    = position_dodge(width = dodge_w),
+    linewidth   = 1,
+    colour      = "gray20",
+    inherit.aes = FALSE
+  )
+
+p_with_separators <- add_scenario_separators(descriptive_foil_grid_llms_ci)
+
+plot_pdf <- file.path(dir_pred_regression, "descriptive_foil_grid_llms_ci.pdf")
+
+pdf(
+  plot_pdf,
+  width = 75,
+  height = 30
+)
+grid::grid.draw(p_with_separators)
+invisible(dev.off())
+
+knitr::include_graphics(plot_pdf)
+
+```
+
+## Scatterplots for Linear Regression 
+
+```{r scatterplots, include=TRUE, warning=FALSE, fig.width=18, fig.height=7, out.width="100%", eval=!knitr::is_html_output(), cache=TRUE}
+# `bootstrap_percent_ci`, `make_scatter_from_df`, `make_human_plot_df`, and
+
+set.seed(ANALYSIS_SEED)
+
+boot_ci_human_foil_vignette <- bootstrap_percent_ci(
+  dat %>%
+    filter(model == "human", condition == "foil") %>%
+    mutate(vignette_id = as.character(vignette_id)) %>%
+    select(vignette_id, participant_id, choice),
+  group_cols = "vignette_id",
+  option_col = "choice",
+  n_boot     = BOOT_N_DEFAULT,
+  lo_name    = "boot_lo",
+  hi_name    = "boot_hi"
+)
+
+plot_H1_human <- make_human_plot_df(model_human_H1, data_human_regression, boot_ci_human_foil_vignette)
+plot_H2_human <- make_human_plot_df(model_human_H2, data_human_regression, boot_ci_human_foil_vignette)
+plot_H3_human <- make_human_plot_df(model_human_H3, data_human_regression, boot_ci_human_foil_vignette)
+
+scatterplot_H1_human <- make_scatter_from_df(
+  plot_H1_human, "prior_expectation", "Prior Expectation (%)", TRUE
+)
+scatterplot_H2_human <- make_scatter_from_df(
+  plot_H2_human, "closeness", "Closeness (%)", TRUE
+)
+scatterplot_H3_human <- make_scatter_from_df(
+  plot_H3_human, "hindsight_expectation", "Hindsight Expectation (%)", TRUE
+)
+
+# Combine plots
+scatterplot_human_combined <- (scatterplot_H1_human |
+                               scatterplot_H2_human |
+                               scatterplot_H3_human) +
+  plot_annotation(tag_levels = "A") +
+  plot_layout(guides = "collect") &
+  theme(
+    legend.position = "bottom",
+    plot.margin = margin(5, 5, 5, 0)
+  )
+
+ggsave(
+  file.path(dir_scatter, "scatterplot_human_H1_H2_H3_combined.pdf"),
+  scatterplot_human_combined,
+  width = 18,
+  height = 6
+)
+
+```
+
+## Prediction Plots Linear Regression on Percentages (Humans)
+
+```{r prediction_plot_humans, include=FALSE, warning=FALSE, fig.width=14, fig.height=4, out.width="100%", eval=!knitr::is_html_output(), cache=TRUE}
+## Prediction plot for humans (all scenarios combined) ----
+# Use the posterior median (Q50) as the plotted dot so it always lies within [Q2.5, Q97.5].
+pred_H1_human <- fitted(model_human_H1, newdata = data_human_regression, summary = TRUE, probs = c(0.025, 0.5, 0.975)) %>% as.data.frame()
+pred_H2_human <- fitted(model_human_H2, newdata = data_human_regression, summary = TRUE, probs = c(0.025, 0.5, 0.975)) %>% as.data.frame()
+pred_H3_human <- fitted(model_human_H3, newdata = data_human_regression, summary = TRUE, probs = c(0.025, 0.5, 0.975)) %>% as.data.frame()
+pred_H4_human <- fitted(model_human_H4, newdata = data_human_regression, summary = TRUE, probs = c(0.025, 0.5, 0.975)) %>% as.data.frame()
+
+
+# Bootstrapped CIs 
+set.seed(ANALYSIS_SEED)
+B <- BOOT_N_DEFAULT
+
+# One row per (scenario, context, participant_id) with chosen factor_level (1/2/3 from foil choice A/B/C)
+dat_human_raw <- dat %>%
+  filter(model == "human", condition == "foil") %>%
+  mutate(factor_level = case_when(
+    choice == "A" ~ "1",
+    choice == "B" ~ "2",
+    choice == "C" ~ "3",
+    TRUE ~ NA_character_
+  )) %>%
+  filter(!is.na(factor_level)) %>%
+  select(scenario, context, participant_id, factor_level)
+
+# Build participant-level indicator for each option within each cell
+# (scenario × context × factor_level)
+human_boot_ci <- dat_human_raw %>%
+  mutate(
+    factor_level = as.character(factor_level),  # ensure join-compatible later
+    y01 = 1                                      # placeholder; we’ll overwrite below if needed
+  ) %>%
+  # If your raw data already has factor_level = chosen option per row,
+  # then y01 is always 1 within that chosen level, which is NOT what we want.
+  # We want y01 = 1 if the participant chose that level, else 0.
+  group_by(scenario, context, participant_id) %>%
+  # Create 3 rows per participant (one per factor_level), mark chosen as 1 else 0
+  summarise(chosen_level = first(as.character(factor_level)), .groups = "drop") %>%
+  tidyr::crossing(factor_level = c("1","2","3")) %>%
+  mutate(y01 = as.integer(factor_level == chosen_level)) %>%
+  group_by(scenario, context, factor_level) %>%
+  summarise(
+    n = n(),
+    q = list(boot_ci01(y01, B = B)),
+    foil_lwr = unname(q[[1]][1]) * 100,
+    foil_med = unname(q[[1]][2]) * 100,
+    foil_upr = unname(q[[1]][3]) * 100,
+    .groups = "drop"
+  ) %>%
+  select(-q)
+
+
+# Add predictions to data
+data_human_prediction <- data_human_regression %>%
+  mutate(
+    pred_model_foil_prior_exp_est = pred_H1_human[["Q50"]],
+    pred_model_foil_prior_exp_lwr = pred_H1_human[["Q2.5"]],
+    pred_model_foil_prior_exp_upr = pred_H1_human[["Q97.5"]],
+
+    pred_model_foil_closeness_est = pred_H2_human[["Q50"]],
+    pred_model_foil_closeness_lwr = pred_H2_human[["Q2.5"]],
+    pred_model_foil_closeness_upr = pred_H2_human[["Q97.5"]],
+
+    pred_model_foil_hindsight_exp_est = pred_H3_human[["Q50"]],
+    pred_model_foil_hindsight_exp_lwr = pred_H3_human[["Q2.5"]],
+    pred_model_foil_hindsight_exp_upr = pred_H3_human[["Q97.5"]],
+
+    pred_model_hindsight_exp_prior_exp_closeness_est = pred_H4_human[["Q50"]],
+    pred_model_hindsight_exp_prior_exp_closeness_lwr = pred_H4_human[["Q2.5"]],
+    pred_model_hindsight_exp_prior_exp_closeness_upr = pred_H4_human[["Q97.5"]]
+  )
+
+# Add boostrapps
+data_human_prediction <- data_human_prediction %>%
+  left_join(human_boot_ci, by = c("scenario", "context", "factor_level"))
+
+
+data_human_prediction <- data_human_prediction %>%
+  left_join(choice_lookup_foil, by = c("scenario", "factor_level"))
+
+# Ensure factor_level is treated as a factor
+data_human_prediction$factor_level <- factor(data_human_prediction$factor_level, levels = c("1", "2", "3"))
+
+scenarios_human <- paste0("s", 1:5)
+plots_pred_human <- list()
+
+for (i in seq_along(scenarios_human)) {
+  sid <- scenarios_human[i]
+  data_plot <- data_human_prediction %>% filter(scenario == sid)
+
+  data_plot_types <- data_plot %>%
+    select(context, factor_level, matches("^pred_model_.*_(est|lwr|upr)$")) %>%
+    pivot_longer(
+      cols = matches("^pred_model_.*_(est|lwr|upr)$"),
+      names_to = c("prediction_type", ".value"),
+      names_pattern = "^(pred_model_.*)_(est|lwr|upr)$"
+    ) %>%
+    mutate(
+      # Keep within plotted range (prevents dropped/truncated error bars)
+      est = pmin(pmax(est, 0), 100),
+      lwr = pmin(pmax(lwr, 0), 100),
+      upr = pmin(pmax(upr, 0), 100),
+      prediction_type = factor(prediction_type, levels = prediction_type_levels)
+    )
+
+  show_y_axis <- (i == 1)
+
+  data_plot_labeled <- data_plot %>%
+    mutate(
+      context_label = factor(context, levels = c("c1","c2","c3"),
+                             labels = c("Context 1","Context 2","Context 3")),
+      factor_level = factor(factor_level, levels = c("1","2","3"))
+    )
+
+  data_plot_types_labeled <- data_plot_types %>%
+    mutate(
+      context_label = factor(context, levels = c("c1","c2","c3"),
+                             labels = c("Context 1","Context 2","Context 3")),
+      factor_level = factor(factor_level, levels = c("1","2","3"))
+    )
+
+  p_base <- ggplot(data_plot_labeled, aes(x = factor_level, y = foil_selection)) +
+    geom_bar(stat = "identity", fill = cond_bar_color[["foil"]], width = 0.7) +
+    facet_wrap(~context_label, nrow = 1, axes = "margins", axis.labels = "margins") +
+    geom_linerange(
+      aes(ymin = foil_lwr, ymax = foil_upr),
+      linewidth = 0.6,
+      color = "black"
+    ) +
+    scale_x_discrete(labels = c("1" = "A", "2" = "B", "3" = "C")) +
+    scale_color_manual(
+      name = "Model Prediction:",
+      values = colors_predictions,
+      breaks = prediction_type_levels,
+      labels = unname(legend_prediction_labels[prediction_type_levels])
+    ) +
+    guides(color = guide_legend(ncol = 1)) +
+    coord_cartesian(ylim = c(0, 100)) +
+    labs(
+      title = paste0("Scenario ", gsub("s", "", sid)),
+      x = NULL,
+      y = if (show_y_axis) "Percentage of Participants\nChoosing the Foil Option" else ""
+    ) +
+    theme_minimal() +
+    theme(
+      panel.grid.major = element_blank(),
+      panel.grid.minor = element_blank(),
+      plot.title = element_text(size = 56, hjust = 0.5),
+      axis.title = element_text(size = 44),
+      axis.text = element_text(size = 42),
+      axis.text.x = element_text(size = 56),
+      axis.line.x = element_line(colour = "gray20", linewidth = 0.5),
+      axis.line.y = element_line(colour = "gray20", linewidth = 0.5),
+      axis.ticks = element_line(colour = "gray20", linewidth = 0.5),
+      axis.ticks.length = unit(0.2, "cm"),
+      axis.title.y = if (show_y_axis) element_text(size = 60) else element_blank(),
+      axis.text.y = if (show_y_axis) element_text(size = 56) else element_blank(),
+      legend.title = element_text(size = 60),
+      legend.text = element_text(size = 60),
+      legend.position = "bottom",
+      legend.margin = margin(t = 30, r = 0, b = 0, l = 0),
+      strip.text = element_text(size = 44),
+      plot.margin = margin(t = 20, r = if (i == length(scenarios_human)) 20 else 0, b = 20, l = if (i == 1) 20 else 0)
+    )
+
+  p <- p_base +
+    geom_point(
+      data = data_plot_types_labeled,
+      aes(x = factor_level, y = est, color = prediction_type, group = prediction_type),
+      size = 10,
+      position = position_dodge(width = 0.5)
+    )
+  plots_pred_human[[sid]] <- p
+}
+
+# Shared x-axis title row; legend grob is placed below it (in-plot legend would sit above this row)
+plot_x_label_option <- ggplot() +
+  annotate(
+    "text",
+    x = 0.5,
+    y = 0.5,
+    label = "Option",
+    size = 68 * 25.4 / 72
+  ) +
+  theme_void() +
+  theme(plot.margin = margin(t = 6, r = 0, b = 6, l = 0)) +
+  coord_cartesian(xlim = c(0, 1), ylim = c(0, 1), clip = "off")
+
+extract_guide_box <- function(plot) {
+  g <- ggplotGrob(plot)
+  idx <- which(vapply(g$grobs, function(x) x$name, character(1)) == "guide-box")
+  if (length(idx) == 0) {
+    return(grid::nullGrob())
+  }
+  g$grobs[[idx[[1]]]]
+}
+
+legend_plot_human <- plots_pred_human[["s1"]] +
+  theme(
+    legend.position = "bottom",
+    legend.direction = "horizontal",
+    legend.title = element_text(size = 66),
+    legend.text = element_text(size = 66),
+    legend.spacing.x = unit(4.0, "cm"),
+    legend.key.width = unit(3.0, "cm"),
+    legend.margin = margin(t = 30, r = 0, b = 0, l = 0)
+  ) +
+  guides(color = guide_legend(nrow = 1, byrow = TRUE, keywidth = unit(3.0, "cm")))
+
+combined_plot_human <- (
+  (
+    (
+      plots_pred_human[["s1"]] +
+        plots_pred_human[["s2"]] +
+        plots_pred_human[["s3"]] +
+        plots_pred_human[["s4"]] +
+        plots_pred_human[["s5"]] +
+        plot_layout(nrow = 1, guides = "collect")
+    ) &
+      theme(
+        legend.position = "none",
+        legend.direction = "horizontal",
+        legend.title = element_text(size = 66),
+        legend.text = element_text(size = 66),
+        legend.spacing.x = unit(4.0, "cm"),
+        legend.key.width = unit(3.0, "cm"),
+        legend.margin = margin(t = 30, r = 0, b = 0, l = 0)
+      ) &
+      guides(color = guide_legend(nrow = 1, byrow = TRUE, keywidth = unit(3.0, "cm")))
+  ) /
+    plot_x_label_option /
+    wrap_elements(full = extract_guide_box(legend_plot_human)) +
+    plot_layout(heights = unit(c(1, 0.5, 1.35), c("null", "inch", "inch")))
+)
+
+ggsave(
+  filename = file.path(dir_pred_regression, "prediction_plot_all_scenarios_human_ci.pdf"),
+  plot = combined_plot_human,
+  width = 75,
+  height = 15,
+  device = "pdf",
+  units = "in",
+  limitsize = FALSE
+)
+```

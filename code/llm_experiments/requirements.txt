@@ -1,0 +1,2 @@
+# Core dependencies for LLM experiments
+openai>=1.0.0

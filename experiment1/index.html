@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Conditions for Foil Selection</title>
+  <script type="module">
+    async function getCondition(expID) {
+      const response = await fetch("https://pipe.jspsych.org/api/condition/", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "*/*",
+        },
+        body: JSON.stringify({ experimentID: expID }),
+      });
+      const result = await response.json();
+      return result.condition;
+    }
+
+    async function createExperiment() {
+      const condition = await getCondition("sAdxI87JCNcb");
+      const conditionFolders = [
+        "condition_closeness",
+        "condition_foil",
+        "condition_prior_expectation",
+        "condition_hindsight_expectation"
+      ];
+      if (condition >= 0 && condition < conditionFolders.length) {
+        window.location.href = `${conditionFolders[condition]}/index.html`;
+      } else {
+        document.body.innerHTML = "<p>Error: Invalid condition assignment.</p>";
+      }
+    }
+    createExperiment();
+  </script>
+</head>
+<body>
+  <p>Loading experiment...</p>
+</body>
+</html> 
