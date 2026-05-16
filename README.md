@@ -2,16 +2,33 @@
 
 ## Overview
 
-This repository contains the code, data, and analysis scripts for the paper “Why Someone Asked ‘Why’: Foil Inference in Human and LLM Question Interpretation”.
+This repository contains the code, data, and analysis scripts for the paper [“Why Someone Asked ‘Why’: Foil Inference in Human and LLM Question Interpretation”](https://arxiv.org/abs/2605.05401) (Besch & Gerstenberg, 2026).
 
 ## Table of Contents
 
+- [Citation](#citation)
 - [Abstract](#abstract)
 - [Repository structure](#repository-structure)
 - [Experiments](#experiments)
   - [1) Human experiment](#1-human-experiment)
   - [2) LLM experiment](#2-llm-experiment)
 - [Author CRediT Statement](#credit)
+
+## Citation
+
+If you use this work, please cite:
+
+```bibtex
+@misc{besch2026askedwhyfoilinference,
+      title={Why Someone Asked "Why": Foil Inference in Human and LLM Question Interpretation},
+      author={Britt Besch and Tobias Gerstenberg},
+      year={2026},
+      eprint={2605.05401},
+      archivePrefix={arXiv},
+      primaryClass={cs.HC},
+      url={https://arxiv.org/abs/2605.05401},
+}
+```
 
 ## Abstract
 
